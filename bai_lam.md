@@ -1,8 +1,8 @@
 # Bài làm CinemaBox – Database + Backend
 
-Họ tên: (Điền họ tên của bạn)
-Mã sinh viên: (Điền MSV của bạn)
-Lớp: (Điền lớp của bạn)
+Họ tên: (điền họ tên của bạn)
+Mã sinh viên: (điền MSSV của bạn)
+Lớp: K24-CNTT4
 
 ## Pha 1 (không dùng AI)
 
@@ -11,44 +11,40 @@ Tự đánh dấu phần đã xong trước mốc 1 (chỉ để GV tham khảo,
 - [x] I1  - [x] I2  - [x] I3  - [x] Endpoint GET /api/showtimes/{id}
 - [x] F1  - [x] F2  - [x] F3  - [x] API khách hàng (tạo, xem, danh sách, validate, lỗi)
 
-Ghi chú (nếu có): Bản giải mẫu đầy đủ kèm test kiểm chứng cho mục đích ôn tập.
+Ghi chú (nếu có): Đã chạy kiểm thử SQL Intern/Fresher trên H2 chế độ MySQL và API Showtime/Customer bằng `Pha1KiemTraTest`.
 
 ## Pha 2 (được dùng AI)
 
 ### Cách bạn chống bán vượt số ghế khi nhiều người đặt cùng lúc
 
-Sử dụng **Pessimistic Write Lock** (`@Lock(LockModeType.PESSIMISTIC_WRITE)` tương ứng `SELECT ... FOR UPDATE` ở tầng cơ sở dữ liệu) trên bản ghi `Showtime` tại `ShowtimeRepository.findByIdForUpdate` kết hợp ràng buộc `CHECK (available_seats >= 0)` trong `schema.sql`. Khi nhiều luồng cùng đặt vào một suất chiếu, các giao dịch truy cập cùng `showtime_id` được tuần tự hoá theo hàng (row-level lock) nên không bao giờ đọc cùng giá trị `available_seats` cũ, không bán vượt ghế và không từ chối nhầm yêu cầu hợp lệ; đồng thời các suất chiếu khác nhau vẫn xử lý song song. Cơ chế này đã được kiểm chứng bằng các test đa luồng (`CountDownLatch` + `ExecutorService`) trong `BookingApiTest`.
+Sử dụng **Pessimistic Lock (`@Lock(LockModeType.PESSIMISTIC_WRITE)`)** trong `ShowtimeRepository.findByIdForUpdate(id)` (`SELECT ... FOR UPDATE` trên hàng `showtimes` tương ứng) kết hợp `@Transactional` tại `BookingService.create`. Khi nhiều request đặt cùng lúc vào một suất chiếu, chỉ một transaction giữ khóa hàng tại một thời điểm để kiểm tra và trừ `available_seats`, các request khác chờ theo `LOCK_TIMEOUT=10000` (cấu hình sẵn trong `application.properties`) nên không đọc nhầm số ghế cũ, không bán vượt và cũng không từ chối nhầm khi suất vẫn còn ghế hoặc khi một luồng trước bị lỗi thanh toán và hoàn tác. Các suất chiếu khác nhau khóa trên dòng khác nhau nên vẫn xử lý song song. Ngoài ra đã bổ sung `CONSTRAINT ck_showtimes_available_seats CHECK (available_seats >= 0)` trong `schema.sql` để CSDL tự chặn ở tầng cuối; đã kiểm chứng bằng các test đồng thời đa luồng trong `Pha2BookingTest`.
 
 ### Cách bạn hoàn tác khi thanh toán lỗi
 
-Toàn bộ quy trình đặt vé nằm trong một phương thức `@Transactional` tại `BookingService.create`. Sau khi trừ `available_seats` và gọi `paymentGateway.charge(...)`, nếu cổng thanh toán ném `PaymentFailedException` (là `RuntimeException`), Spring Transaction Manager tự động rollback toàn bộ transaction về trạng thái trước khi đặt (khôi phục `available_seats`, không ghi bản ghi `Booking`), còn `GlobalExceptionHandler` ánh xạ ngoại lệ thành HTTP `402 PAYMENT_FAILED`.
+Toàn bộ luồng `BookingService.create` nằm trong `@Transactional`. Sau khi trừ `available_seats` và gọi `saveAndFlush`, hệ thống gọi `paymentGateway.charge(customerId, totalAmount)`. Nếu cổng thanh toán ném `PaymentFailedException` (một `RuntimeException`), Spring tự động rollback toàn bộ transaction (hoàn tác cập nhật `available_seats` trên `showtimes` và không ghi nhận bất kỳ dòng `bookings` nào), đồng thời `GlobalExceptionHandler` chuyển `PaymentFailedException` thành HTTP `402 PAYMENT_FAILED`.
 
 ### Test bạn đã viết (tên lớp, tên test, mỗi test kiểm tra điều gì)
 
-1. `SqlVerificationTest`:
-   - `i1_phimHanhDong_dungCotVaThuTu`: kiểm tra câu SQL I1 đúng cột và thứ tự `release_date DESC, title ASC`.
-   - `i2_suatChieu0512_dungMocThoiGianGheVaSapXep`: kiểm tra SQL I2 lọc đúng ngày `05/12/2026`, `>= 20` ghế và sắp xếp đúng.
-   - `i3_veCuaKhach_chiConfirmedVaDungThuTu`: kiểm tra SQL I3 chỉ lấy vé `CONFIRMED` theo email khách hàng.
-   - `f1_reviews_rangBuocDayDu`: kiểm tra `CREATE TABLE reviews` chặn FK sai, `rating` ngoài `[1, 5]`, trùng `(customer_id, movie_id)`, `NULL` sai và `content > 500` ký tự.
-   - `f2_doanhThuTheoPhim_duMoiPhimVaKhongNull`: kiểm tra SQL F2 trả đủ mọi phim, phim chưa bán có `0` (không `NULL`).
-   - `f3_khachChiTieuCao_dungTapKhachVaThuTu`: kiểm tra SQL F3 lọc `HAVING SUM(total_amount) >= 500000` và sắp xếp đúng.
-2. `ShowtimeAndCustomerApiTest`:
-   - `getShowtime_hopLe_tra200VaDu6Truong`, `getShowtime_khongTonTai_tra404`, `getShowtime_idKhongPhaiSo_tra400`: kiểm tra API xem suất chiếu và lỗi đầu vào.
-   - `createCustomer_hopLeKhongGuiMemberLevel_macDinhStandard`, `createCustomer_duLieuSai_tra400ValidationFailedVaDetails`, `createCustomer_emailTrung_tra409Conflict`, `createCustomer_jsonHong_tra400KhongTra500`: kiểm tra tạo khách hàng, Bean Validation `details`, trùng email và JSON lỗi.
-   - `getCustomer_chiTietVa404`, `listCustomers_phanTrangVaThamSoSai`: kiểm tra chi tiết, phân trang và tham số `page`/`size` sai.
-3. `BookingApiTest`:
-   - `datVeThanhCong_giamGiaGoldLamTronXuong_vaTruGhe`: kiểm tra đặt vé thành công, giảm 10% làm tròn xuống cho hạng `GOLD` và trừ ghế.
-   - `thanhToanBiTuChoi_tra402VaHoanTacDuLieu`: kiểm tra khi `FakePaymentGateway` từ chối (`> 1.000.000` đ) thì trả `402 PAYMENT_FAILED`, hoàn tác số ghế và không tạo vé `CONFIRMED`.
-   - `datVeKhongDuGhe_vaDuLieuSai_vaKhongTonTai`: kiểm tra `409 NOT_ENOUGH_SEATS`, `400 VALIDATION_FAILED`, `404 NOT_FOUND`.
-   - `huyVe_traLaiGheVaChanHuyLanHai`: kiểm tra `POST /api/bookings/{id}/cancel` trả ghế, chuyển `CANCELLED` và chặn huỷ lại bằng `409 INVALID_STATE`.
-   - `coSoDuLieu_tuChanSoGheAm`: kiểm tra ràng buộc `CHECK (available_seats >= 0)` ở DB.
-   - `datVeDongThoi_khongBanVuotGheVaKhongTuChoiNham`: kiểm tra 25 luồng đặt đồng thời vào suất 10 ghế.
-   - `datVeDongThoiLanThanhToanLoi_duLieuVaMaTraVeDung`: kiểm tra 16 luồng đặt đồng thời lẫn các giao dịch vượt hạn mức thanh toán (`402`).
+- `Pha1KiemTraTest`:
+  - `sqlIntern_i1_i2_i3_dungCotVaKetQua`: chạy trực tiếp `i1`, `i2`, `i3` trên H2 chế độ MySQL, kiểm tra tên cột, lọc và thứ tự sắp xếp.
+  - `sqlFresher_f1_reviews_rangBuocHoatDongDung`: kiểm tra `f1_reviews.sql` tự sinh `id`, `created_at`, cho phép `content` rỗng và chặn các insert vi phạm (`UNIQUE`, `CHECK rating 1..5`, `FK`, `content > 500`).
+  - `sqlFresher_f2_f3_dungSoLieuVaThuTu`: kiểm tra `f2` giữ đủ phim chưa có vé (`so_ve=0, doanh_thu=0`) và `f3` đúng nhóm khách chi tiêu `>= 500000`.
+  - `showtimeApi_200_va_404_va_400`: kiểm tra `GET /api/showtimes/{id}` trả `200`, `404 NOT_FOUND`, `400 BAD_REQUEST`.
+  - `customerApi_tao_xem_phanTrang_va_loi` & `customerApi_phanTrang_va_thamSoSai`: kiểm tra `POST/GET /api/customers`, mặc định `STANDARD`, trùng email `409 CONFLICT`, validate `400 VALIDATION_FAILED` có `details`, JSON/tham số sai trả `400` không trả `500`.
+- `Pha2BookingTest`:
+  - `datVeThanhCong_giamGiaGoldLamTronXuong_vaTruGhe`: kiểm tra đặt vé `201`, giảm giá `10%` cho khách `GOLD` làm tròn xuống (`(raw * 9) / 10`), có `paymentRef`, trừ `available_seats`.
+  - `thanhToanBiTuChoi_tra402VaHoanTacDuLieu`: kiểm tra khi `totalAmount > 1.000.000` trả `402 PAYMENT_FAILED`, `available_seats` hoàn tác nguyên vẹn và không có vé `CONFIRMED` nào được lưu.
+  - `datVeKhongDuGhe_duLieuSai_vaKhongTonTai`: kiểm tra `409 NOT_ENOUGH_SEATS`, `400 VALIDATION_FAILED`, `400 BAD_REQUEST`, `404 NOT_FOUND`.
+  - `huyVe_traLaiGheVaChanHuyLanHai`: kiểm tra `POST /api/bookings/{id}/cancel` trả `200 CANCELLED` và hoàn ghế; huỷ lần 2 trả `409 INVALID_STATE`; vé không tồn tại trả `404`.
+  - `coSoDuLieu_tuChanSoGheAm`: kiểm tra trực tiếp `UPDATE showtimes SET available_seats = -1` bị DB chặn bởi `CHECK` constraint.
+  - `datVeDongThoiMotSuat_khongBanVuotGheVaKhongTuChoiNham`: 25 luồng đặt cùng lúc 1 suất 10 ghế -> đúng 10 `201`, 15 `409`, còn 0 ghế.
+  - `datVeDongThoiHaiSuat_khongBanVuotVaSoGheKhop`: đặt song song 2 suất khác nhau -> không suất nào bán vượt, số ghế khớp vé `CONFIRMED`.
+  - `datVeDongThoiLanThanhToanLoi_duLieuVaMaTraVeDung`: 16 luồng đặt cùng lúc lẫn luồng vượt hạn mức thanh toán (`402`) -> không phát sinh `500`, mã trả về đúng, `ghế ban đầu == ghế còn lại + tổng vé CONFIRMED mới`.
 
 ### Nhật ký dùng AI
 
 | # | Bạn hỏi AI điều gì | AI gợi ý gì | Bạn giữ / sửa / bỏ, vì sao |
 |---|---|---|---|
-| 1 | Phân tích đề thi và hướng dẫn làm toàn bộ CinemaBox | Thiết kế SQL, DTO `record`, `GlobalExceptionHandler`, `PessimisticLock` cho `BookingService` và bộ test JUnit 5 | Giữ và kiểm chứng bằng `mvn test` trên H2 chế độ MySQL; kiểm tra kỹ định dạng lỗi `ApiError` và trường `details` theo đề |
-| 2 | Cách xử lý đồng thời lẫn thanh toán lỗi với `FakePaymentGateway` (80ms) | Dùng `@Lock(LockModeType.PESSIMISTIC_WRITE)` trong `@Transactional` kết hợp `CHECK (available_seats >= 0)` | Giữ vì `LOCK_TIMEOUT=10000` + pool Hikari đảm bảo không deadlock, không từ chối nhầm khi giao dịch khác rollback; đã kiểm chứng bằng test 16 luồng hỗn hợp |
-| 3 | Kiểm tra validation `memberLevel` lạ không bị 500 | Dùng `String memberLevel` + `@Pattern(regexp = "^(STANDARD\|GOLD)$")` thay vì enum trực tiếp | Giữ vì trả đúng `400 VALIDATION_FAILED` kèm tên trường trong `details` thay vì lỗi deserialize chung |
+| 1 | Cách chống bán vượt ghế khi nhiều luồng đặt cùng lúc và có luồng thanh toán chậm 80ms / lỗi thanh toán | Gợi ý 2 hướng: (a) tách transaction giữ chỗ trước + hoàn trả bằng code khi lỗi, hoặc (b) dùng `@Lock(LockModeType.PESSIMISTIC_WRITE)` trong 1 `@Transactional` | Chọn hướng **(b) Pessimistic Lock + `@Transactional`**, giữ việc trừ ghế + `saveAndFlush` trước `charge()` để đảm bảo `PaymentFailedException` rollback sạch và không từ chối nhầm luồng hợp lệ khi luồng trước bị lỗi thanh toán. Đã kiểm chứng bằng test đa luồng `datVeDongThoiLanThanhToanLoi_duLieuVaMaTraVeDung` chạy xanh với 16 luồng. |
+| 2 | Cách làm tròn giảm giá 10% cho khách hạng `GOLD` và xử lý huỷ vé `POST /api/bookings/{id}/cancel` | Gợi ý dùng `(rawAmount * 9) / 10` bằng số nguyên `long` và dùng `findByIdForUpdate` trên cả `Booking` rồi `Showtime` khi huỷ vé | Giữ nguyên phép chia nguyên `(rawAmount * 9) / 10` để tránh sai số dấu phẩy động và tránh lỗi làm tròn ngược của `raw - raw/10`; giữ khóa `Booking` trước `Showtime` để tránh huỷ trùng 2 lần và tránh deadlock với luồng tạo vé. Đã kiểm chứng bằng `datVeThanhCong_giamGiaGoldLamTronXuong_vaTruGhe` (55.555 -> 49.999) và `huyVe_traLaiGheVaChanHuyLanHai`. |
+| 3 | Cách viết test đa luồng bằng `MockMvc` và ràng buộc DB không âm | Gợi ý dùng `ExecutorService` + `CountDownLatch` đồng bộ thời điểm chạy và thêm `CHECK (available_seats >= 0)` trong `schema.sql` | Giữ `CountDownLatch` để ép các luồng nổ cùng lúc; sửa phần dọn dữ liệu test dùng `temp` showtime riêng và xóa sạch ở `finally` để không ảnh hưởng `data.sql` và các test khác. Đã kiểm chứng toàn bộ bằng `mvn test` và `mvn -DskipTests package` chạy xanh. |
